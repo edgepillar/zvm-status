@@ -70,10 +70,15 @@ func processBinary(t *testing.T, key string) string {
 
 func startOwnedProcess(t *testing.T, ctx context.Context, binary string, args ...string) *ownedProcess {
 	t.Helper()
+	return startOwnedProcessWithEnv(t, ctx, binary, nil, args...)
+}
+
+func startOwnedProcessWithEnv(t *testing.T, ctx context.Context, binary string, env []string, args ...string) *ownedProcess {
+	t.Helper()
 	output := new(processOutput)
 	cmd := exec.CommandContext(ctx, binary, args...)
 	// Do not inherit SMTP, proxy, endpoint, signer or personal configuration.
-	cmd.Env = []string{"TZ=UTC", "GOMAXPROCS=2", "GORACE=atexit_sleep_ms=0"}
+	cmd.Env = append([]string{"TZ=UTC", "GOMAXPROCS=2", "GORACE=atexit_sleep_ms=0"}, env...)
 	cmd.Stdout, cmd.Stderr = output, output
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {

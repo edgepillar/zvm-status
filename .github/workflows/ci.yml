@@ -84,4 +84,4 @@ jobs:
           B02_PROCESS_STATUS: ${{ runner.temp }}/bridge-process/status
           B02_PROCESS_BRIDGE: ${{ runner.temp }}/bridge-process/bridge
           B02_PROCESS_ROLLUP: ${{ github.workspace }}/.ci/bridge/zvm-core/chains/l2/rollup.json
-        run: go test -race -json -count=1 -timeout=3m -tags=bridgeprocess -run '^TestBridgeStatusProcesses$' .
+        run: go test -race -json -count=1 -timeout=4m -tags=bridgeprocess -run '^(TestBridgeStatusProcesses|TestIndependentObserverProcesses)$' .

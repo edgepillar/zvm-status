@@ -14,7 +14,7 @@ import (
 
 // This SMTP sink never relays messages. All addresses are reserved fixtures,
 // the listener is loopback-only, and every accepted connection is joined.
-func smtpFixture(t *testing.T, phase string) (*Mailer, <-chan struct{}) {
+func smtpFixture(t *testing.T, phases ...string) (*Mailer, <-chan struct{}) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -23,15 +23,8 @@ func smtpFixture(t *testing.T, phase string) (*Mailer, <-chan struct{}) {
 	stop, received, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	var active net.Conn
-	go func() {
-		defer close(done)
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		mu.Lock()
-		active = conn
-		mu.Unlock()
+	var receivedOnce sync.Once
+	serve := func(conn net.Conn, phase string) {
 		defer conn.Close()
 		conn.SetDeadline(time.Now().Add(5 * time.Second))
 		if phase == "greeting-hang" {
@@ -60,7 +53,11 @@ func smtpFixture(t *testing.T, phase string) (*Mailer, <-chan struct{}) {
 				if _, err := c.ReadDotBytes(); err != nil {
 					return
 				}
-				close(received)
+				receivedOnce.Do(func() { close(received) })
+				if phase == "data-refuse" {
+					c.PrintfLine("550 fixture refused message")
+					return
+				}
 				if phase == "acceptance-hang" {
 					<-stop
 					return
@@ -73,6 +70,21 @@ func smtpFixture(t *testing.T, phase string) (*Mailer, <-chan struct{}) {
 				c.PrintfLine("500 unsupported fixture operation")
 			}
 		}
+	}
+	go func() {
+		defer close(done)
+		defer ln.Close()
+		for _, phase := range phases {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			active = conn
+			mu.Unlock()
+			serve(conn, phase)
+		}
+
 	}()
 	t.Cleanup(func() {
 		close(stop)
