@@ -158,7 +158,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: edgepillar/zvm-bridge
-          ref: 3734f2e967933952c8f513cfcac355e3e4b5f242
+          ref: 5161fa7b42154af3a4a7ca4054beb7a71b7327a4
           path: .ci/bridge
           submodules: true
           persist-credentials: false
@@ -167,7 +167,7 @@ jobs:
           go-version-file: go.mod
       - name: Verify exact producer and Core sources
         run: |
-          test "$(git -C .ci/bridge rev-parse HEAD)" = 3734f2e967933952c8f513cfcac355e3e4b5f242
+          test "$(git -C .ci/bridge rev-parse HEAD)" = 5161fa7b42154af3a4a7ca4054beb7a71b7327a4
           test "$(git -C .ci/bridge/zvm-core rev-parse HEAD)" = 29e6d9b30be94de3772c850c7a1e9811585a8833
       - name: Build both production commands with race instrumentation
         run: |
