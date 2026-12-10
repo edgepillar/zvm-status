@@ -222,3 +222,33 @@ func TestZchanPageRelativeScript(t *testing.T) {
 		t.Fatal("a page whose entry script is missing passed")
 	}
 }
+
+func TestPageProbeRejectsIncompleteOrNonlocalScript(t *testing.T) {
+	const shell = `<div id="app"></div><script type="module" `
+	tests := []struct {
+		name string
+		html string
+		want string
+	}{
+		{"truncated entry", shell + `src="./assets/index.js`, "incomplete script source"},
+		{"empty entry", shell + `src=""></script>`, "incomplete script source"},
+		{"external entry", shell + `src="https://assets.example.test/index.js"></script>`, "must be a local path"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int64
+			srv := serve(t, http.StatusOK, func() string {
+				requests.Add(1)
+				return tt.html
+			})
+			p := NewProber(srv.URL, "", "", "", "", time.Second)
+			_, err := p.app("/app/")(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("got %v, want an error containing %q", err, tt.want)
+			}
+			if got := requests.Load(); got != 1 {
+				t.Fatalf("made %d requests, want only the initial page request", got)
+			}
+		})
+	}
+}

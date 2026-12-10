@@ -269,11 +269,15 @@ func (p *Prober) page(path, marker string) func(context.Context) (string, error)
 		if j < 0 {
 			return "", errors.New("the app's page names no script")
 		}
-		src := html[i+j+5:]
-		src = src[:strings.IndexByte(src, '"')]
-		if ref, err := url.Parse(src); err == nil {
-			src = (&url.URL{Path: path}).ResolveReference(ref).String()
+		src, _, closed := strings.Cut(html[i+j+5:], `"`)
+		if !closed || src == "" {
+			return "", errors.New("the app's page has an incomplete script source")
 		}
+		ref, err := url.Parse(src)
+		if err != nil || ref.Scheme != "" || ref.Host != "" || ref.Path == "" {
+			return "", errors.New("the app's entry script must be a local path")
+		}
+		src = (&url.URL{Path: path}).ResolveReference(ref).RequestURI()
 		if _, _, err := p.get(ctx, src); err != nil {
 			return "", fmt.Errorf("entry script %s: %w", src, err)
 		}
