@@ -269,6 +269,11 @@ def main(argv=None):
             else:
                 manifest = verify(args.artifact, *values, args.manifest_sha256)
                 pin = args.manifest_sha256
+                if args.github_output:
+                    record = decode(raw, RECORD_LIMIT)
+                    with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+                        output.write('valid_from=' + record['validFrom'] + '\n')
+                        output.write('valid_until=' + record['validUntil'] + '\n')
             result = {'files': len(manifest['files']), 'manifestSha256': pin, 'scope': SCOPE}
         print(json.dumps({'status': 'PASS', 'operation': args.operation, **result}, sort_keys=True))
         return 0
