@@ -1,4 +1,4 @@
-"""Bounded synthetic handoff controls; no service or application build."""
+"""Bounded handoff controls for text and compiled-route fixtures."""
 import base64
 import copy
 import json
@@ -126,6 +126,61 @@ class ArtifactHandoffTests(unittest.TestCase):
         self.assertEqual(refused.returncode, 1)
         self.assertEqual(json.loads(refused.stderr), {'status': 'REFUSED', 'reason': 'Refused'})
         self.assertNotIn(b'private-test-context', refused.stdout + refused.stderr)
+
+class BuildHandoffTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix='status-build-test-')
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve() / 'build'
+        self.source, self.core, self.repository = '1' * 40, '2' * 40, 'Example/status'
+        self.base = '/status/'
+        self.route = (
+            '<html><head><script type="module" src="/status/assets/bundle.js"></script>'
+            '<link rel="stylesheet" href="/status/assets/bundle.css">'
+            '<link rel="preload" as="font" href="/status/assets/font.woff2">'
+            '</head><body><div id="app"></div></body></html>'
+        )
+        (self.root / 'assets').mkdir(parents=True)
+        (self.root / 'rpc').mkdir()
+        for name in ('index.html', 'rpc/index.html'):
+            (self.root / name).write_text(self.route, encoding='utf-8')
+        for name in ('bundle.js', 'bundle.css', 'font.woff2'):
+            (self.root / 'assets' / name).write_bytes(b'test asset')
+
+    def test_round_trip_verifies_both_routes_and_refuses_changed_bundle(self):
+        values = self.root, self.source, self.core, self.repository
+        with patch.dict(os.environ, {**handoff.ENVIRONMENT, 'BASE_PATH': self.base}):
+            published = handoff.seal_build(*values)
+        verification = (*values, published['record_base64'], published['record_sha256'],
+                        published['manifest_sha256'])
+        readback = handoff.verify_build(*verification)
+        self.assertEqual(readback['routes'], published['routes'])
+        self.assertEqual(readback['routes'], {
+            'index.html': {'modules': 1, 'stylesheets': 1, 'fontPreloads': 1},
+            'rpc/index.html': {'modules': 1, 'stylesheets': 1, 'fontPreloads': 1},
+        })
+        (self.root / 'assets/bundle.js').write_bytes(b'changed asset')
+        with self.assertRaises(gate.Refused):
+            handoff.verify_build(*verification)
+
+    def test_incomplete_rpc_route_is_refused(self):
+        rpc = self.root / 'rpc/index.html'
+        for source in (
+            self.route.replace('/status/assets/bundle.js', '/other/assets/bundle.js'),
+            self.route.replace('/status/assets/bundle.css', '/status/assets/missing.css'),
+            self.route.replace('rel="stylesheet"', 'rel="preload"'),
+        ):
+            with self.subTest(source=source), self.assertRaises(gate.Refused):
+                rpc.write_text(source, encoding='utf-8')
+                handoff.build_routes(self.root, self.base)
+
+    def test_seal_build_refuses_different_environment_before_writing(self):
+        values = self.root, self.source, self.core, self.repository
+        with patch.dict(os.environ, {**handoff.ENVIRONMENT, 'BASE_PATH': '/other/'}):
+            with self.assertRaises(gate.Refused):
+                handoff.seal_build(*values)
+        self.assertFalse((self.root / gate.MANIFEST).exists())
+        self.assertEqual((self.root / 'index.html').read_text(encoding='utf-8'), self.route)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

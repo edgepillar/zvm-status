@@ -124,10 +124,23 @@ HTML size, path length and depth. It rejects links, special files, case aliases
 and hidden paths. Hashing streams in bounded chunks. It detects observed file
 changes, but supplies neither filesystem transactions nor power-loss durability.
 An interrupted/failed seal is unqualified; preserve its failure evidence and
-rebuild fresh scratch rather than retrying over partial outputs. Actual application
-artifact transfer, environment review, Pages delivery, headers/cache behavior,
-browser rendering, clock authority and independent chain evidence need separate
-qualification. Other applications remain outside this initial D03 slice.
+rebuild fresh scratch rather than retrying over partial outputs. Environment
+review, Pages delivery, headers/cache behavior, browser rendering, clock
+authority and independent chain evidence need separate qualification.
+
+## Status build handoff in CI
+
+Ordinary CI installs the locked web dependencies, typechecks Status and creates
+its static bundle at the Pages base path using reserved test endpoints. The
+producer seals the bundle with the production checker and uploads it for one
+day. A separate job downloads the single reported artifact ID and verifies the
+complete file manifest and its independently transferred digest. Both jobs
+check that the root and RPC pages reference nonempty JavaScript, stylesheet and
+any declared font preload files in the bundle at the expected base path.
+
+The jobs have read-only repository permissions and use a temporary test record.
+This checks the built files and their handoff. Browser execution, connectivity,
+accepted chain evidence and Pages delivery require their own qualification.
 
 ## Synthetic hosted artifact handoff
 

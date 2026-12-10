@@ -3,13 +3,11 @@ name: CI
 on:
   push:
     paths-ignore:
-      - tools/pages-gate/**
       - docs/PAGES_QUALIFICATION.md
       - .github/workflows/pages.yml
       - .github/workflows/pages-gate.yml
   pull_request:
     paths-ignore:
-      - tools/pages-gate/**
       - docs/PAGES_QUALIFICATION.md
       - .github/workflows/pages.yml
       - .github/workflows/pages-gate.yml
@@ -21,12 +19,14 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: go.mod
 
@@ -36,22 +36,76 @@ jobs:
 
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BASE_PATH: /${{ github.event.repository.name }}/
+      VITE_ZVM_NODE: https://node.example.invalid/zvm
+      VITE_GATEWAY: https://gateway.example.invalid
+      VITE_NOM_NODE: wss://nom.example.invalid/zenon
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      record_base64: ${{ steps.seal.outputs.record_base64 }}
+      record_sha256: ${{ steps.seal.outputs.record_sha256 }}
+      manifest_sha256: ${{ steps.seal.outputs.manifest_sha256 }}
     defaults:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
 
       - run: npm ci
-      # The build refuses to run without its endpoints; the example has them.
-      - run: cp ../.env.example ../.env
       - run: npm run typecheck
       - run: npm run build
+      - name: Seal the compiled Status bundle with test configuration
+        id: seal
+        working-directory: .
+        run: >-
+          python3 -B tools/pages-gate/artifact_handoff.py seal-build --github-output
+          --artifact "$GITHUB_WORKSPACE/web/dist"
+          --source "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"
+          --core "$(git rev-parse HEAD:zvm-core)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: upload
+        with:
+          name: status-ci-build-${{ github.sha }}-${{ github.run_attempt }}
+          path: web/dist
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  web-handoff:
+    needs: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Require a single artifact ID from the build
+        env:
+          ARTIFACT_ID: ${{ needs.web.outputs.artifact_id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.web.outputs.artifact_id }}
+          path: ${{ runner.temp }}/downloaded-status-build
+          merge-multiple: true
+      - name: Verify the compiled routes and exact transferred bytes
+        env:
+          SYNTHETIC_RECORD_BASE64: ${{ needs.web.outputs.record_base64 }}
+          SYNTHETIC_RECORD_SHA256: ${{ needs.web.outputs.record_sha256 }}
+          SYNTHETIC_MANIFEST_SHA256: ${{ needs.web.outputs.manifest_sha256 }}
+        run: >-
+          python3 -B tools/pages-gate/artifact_handoff.py verify-build
+          --artifact "$RUNNER_TEMP/downloaded-status-build"
+          --source "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"
+          --core "$(git rev-parse HEAD:zvm-core)"
