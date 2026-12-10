@@ -13,10 +13,13 @@ import (
 
 func TestIndependentObserverRejectsOutagesAndUntrustedFreshness(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
-	for _, phase := range []string{"fresh", "stale", "host-death", "failed-prober", "future-clock", "long-window", "missing-schema", "false-ok", "notification-failure", "relay-unverified", "relay-accepted", "relay-old", "relay-reordered", "redirect", "html", "trailing-json", "oversized"} {
+	for _, phase := range []string{"fresh", "stale", "host-death", "failed-prober", "future-clock", "long-window", "missing-schema", "false-ok", "notification-failure", "relay-unverified", "relay-accepted", "relay-old", "relay-reordered", "relay-no-attempt", "redirect", "html", "trailing-json", "oversized"} {
 		t.Run(phase, func(t *testing.T) {
 			r := monitoringReply{Schema: 1, OK: true, Monitoring: Monitoring{State: "fresh", CheckedAt: now.Add(-time.Minute).Unix(), FreshUntil: now.Add(10 * time.Minute).Unix(), Notifications: Notification{State: "unverified"}}}
-			require := strings.HasPrefix(phase, "relay-")
+			var relayAge time.Duration
+			if strings.HasPrefix(phase, "relay-") {
+				relayAge = 11 * time.Minute
+			}
 			switch phase {
 			case "stale":
 				r.Monitoring.CheckedAt = now.Add(-time.Hour).Unix()
@@ -33,7 +36,7 @@ func TestIndependentObserverRejectsOutagesAndUntrustedFreshness(t *testing.T) {
 				r.OK = false
 			case "notification-failure":
 				r.Monitoring.Notifications.State = "failed"
-			case "relay-accepted", "relay-old", "relay-reordered":
+			case "relay-accepted", "relay-old", "relay-reordered", "relay-no-attempt":
 				r.Monitoring.Notifications = Notification{State: "accepted", AttemptedAt: now.Add(-time.Minute).Unix(), AcceptedAt: now.Add(-30 * time.Second).Unix()}
 			}
 			if phase == "relay-old" {
@@ -41,6 +44,9 @@ func TestIndependentObserverRejectsOutagesAndUntrustedFreshness(t *testing.T) {
 			}
 			if phase == "relay-reordered" {
 				r.Monitoring.Notifications.AttemptedAt = now.Unix()
+			}
+			if phase == "relay-no-attempt" {
+				r.Monitoring.Notifications.AttemptedAt = 0
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				switch phase {
@@ -63,7 +69,7 @@ func TestIndependentObserverRejectsOutagesAndUntrustedFreshness(t *testing.T) {
 			if phase == "host-death" {
 				srv.Close()
 			}
-			_, err := observeStatus(context.Background(), srv.URL, 11*time.Minute, require, func() time.Time { return now })
+			_, err := observeStatus(context.Background(), srv.URL, 11*time.Minute, relayAge, func() time.Time { return now })
 			want := phase == "fresh" || phase == "relay-accepted"
 			if (err == nil) != want {
 				t.Fatalf("observer decision differs: %v", err)
@@ -80,7 +86,7 @@ func TestObserverDeadlineAndActualCommand(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := observeStatus(ctx, srv.URL, time.Minute, false, time.Now); err == nil {
+	if _, err := observeStatus(ctx, srv.URL, time.Minute, 0, time.Now); err == nil {
 		t.Fatal("nonresponding endpoint looked healthy")
 	}
 	w, at := freshWatcher(t)
@@ -115,6 +121,64 @@ func TestObserverDeadlineAndActualCommand(t *testing.T) {
 	args := []string{"verify", "-receipt-id", "fixture", "-max-gap", "2m"}
 	if err := observerCommand(args, &output, &bytes.Buffer{}); err != nil {
 		t.Fatalf("verify command refused a fresh receipt: %v", err)
+	}
+}
+
+func TestObserverAndVerifierUseIndependentRelayAgeBudgets(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	r := monitoringReply{Schema: 1, OK: true, Monitoring: Monitoring{
+		State: "fresh", CheckedAt: now.Add(-time.Minute).Unix(), FreshUntil: now.Add(10 * time.Minute).Unix(),
+		Notifications: Notification{State: "accepted", AttemptedAt: now.Add(-91 * time.Minute).Unix(), AcceptedAt: now.Add(-90 * time.Minute).Unix()},
+	}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(r)
+	}))
+	defer srv.Close()
+	base := []string{"-url", srv.URL, "-receipt-id", "fixture"}
+	for _, tc := range []struct {
+		flag, value, wantErr string
+	}{
+		{"-require-relay-acceptance", "true", "relay acceptance"},
+		{"-max-relay-age", "89m", "relay acceptance"},
+		{"-max-relay-age", "999ms", "at least one second"},
+		{"-max-relay-age", "-1m", "at least one second"},
+	} {
+		var out bytes.Buffer
+		err := observerCommand(append(base, tc.flag+"="+tc.value), nil, &out)
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) || out.Len() != 0 {
+			t.Fatalf("observer accepted %s=%s: %v", tc.flag, tc.value, err)
+		}
+	}
+	var receipt bytes.Buffer
+	if err := observerCommand(append(base, "-max-relay-age=2h"), nil, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	var got observationReceipt
+	if err := json.Unmarshal(receipt.Bytes(), &got); err != nil || got.RelayAcceptedAt != r.Monitoring.Notifications.AcceptedAt {
+		t.Fatalf("receipt did not preserve relay acceptance: %+v, %v", got, err)
+	}
+	verify := []string{"-receipt-id", "fixture", "-max-gap", "4m"}
+	for _, tc := range []struct {
+		args    []string
+		elapsed time.Duration
+		wantErr string
+	}{
+		{[]string{"-max-relay-age=91m"}, time.Minute, ""},
+		{[]string{"-max-relay-age=91m"}, time.Minute + time.Second, "relay acceptance"},
+		{[]string{"-require-relay-acceptance"}, time.Minute, "relay acceptance"},
+		{[]string{"-max-relay-age=2h", "-max-age=5m"}, time.Minute, "monitoring evidence is expired"},
+		{[]string{"-max-relay-age=999ms"}, time.Minute, "at least one second"},
+	} {
+		var out bytes.Buffer
+		err := verifyObservationCommand(append(verify, tc.args...), bytes.NewReader(receipt.Bytes()), &out,
+			func() time.Time { return now.Add(tc.elapsed) })
+		if tc.wantErr == "" {
+			if err != nil || out.Len() == 0 {
+				t.Fatalf("receipt was refused at the allowed relay age: %v", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) || out.Len() != 0 {
+			t.Fatalf("got %v, want refusal containing %q and no stdout", err, tc.wantErr)
+		}
 	}
 }
 

@@ -43,7 +43,7 @@ func TestIndependentObserverProcesses(t *testing.T) {
 		http.Error(w, "controlled gateway failure", http.StatusServiceUnavailable)
 	}))
 	defer gateway.Close()
-	relay, received := smtpFixture(t, "accepted", "data-refuse")
+	relay, received := smtpFixture(t, "quit-refuse", "data-refuse")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

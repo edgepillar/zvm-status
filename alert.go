@@ -129,5 +129,8 @@ func (m *Mailer) SendContext(ctx context.Context, subject, body string) (err err
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return c.Quit()
+	// The positive DATA reply completes the mail transaction (RFC 5321).
+	// QUIT closes the session. A failure there cannot undo relay acceptance.
+	_ = c.Quit()
+	return nil
 }

@@ -71,7 +71,7 @@ Set the maximum gap from the scheduled observation interval and allowed
 transport delay. Verification fails when that gap is reached, even while the
 producer's round is still fresh. It also uses the verifier's clock to check
 the producer's original expiry and the configured age budget. When relay
-acceptance is required, pass `-require-relay-acceptance` to both commands.
+acceptance is required, use the same relay settings in both commands.
 During acceptance, stop the observer while the producer remains available and
 confirm the independent supervisor raises the missed-run alert.
 
@@ -81,6 +81,9 @@ confirm the independent supervisor raises the missed-run alert.
 `accepted` and `failed`. Configuration alone is unverified. A successful
 no-op probe does not clear a failed attempt. SMTP greeting, TLS negotiation,
 commands, body and final acceptance share a 30-second maximum deadline.
+The relay's positive reply after the message body establishes acceptance.
+The client sends `QUIT` to close the session within the same deadline. An
+error closing that session does not cancel the accepted message.
 Only one relay attempt is in flight; an overlapping alert is reported as a
 failure instead of spawning another sender. Incident suppression remains in
 force; this is not a durable retry queue or guaranteed redelivery.
@@ -89,8 +92,17 @@ An observer can additionally require a recent observed relay acceptance:
 
 ```sh
 ./zvm-status observe -url https://status.example.invalid/healthz \
-  -max-age 11m -require-relay-acceptance
+  -max-age 11m -max-relay-age 24h -receipt-id external-status
+./zvm-status observe verify -receipt-id external-status -max-gap 4m \
+  -max-age 11m -max-relay-age 24h < latest-observation.json
 ```
+
+Choose the relay age from the approved relay exercise cadence. A positive
+`-max-relay-age` requires relay acceptance and sets its age budget separately
+from the producer's probe budget. With `-require-relay-acceptance` alone the
+relay uses `-max-age`. Verification measures the original acceptance time
+against the verifier's clock, so re-observing a fresh probe cannot refresh an
+older acceptance. Any reported relay failure still fails the observation.
 
 This intentionally fails until an actual relay acceptance has been observed
 by the running status process. An acceptance means the relay queued a

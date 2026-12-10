@@ -37,10 +37,24 @@ func monitoringInWindow(checked, expires, now int64, maxAge time.Duration) bool 
 		now-checked <= seconds && expires-checked <= seconds
 }
 
+func relayAgeBudget(required bool, maxAge, relayAge time.Duration) (time.Duration, error) {
+	if relayAge != 0 && relayAge < time.Second {
+		return 0, errors.New("relay acceptance age budget must be at least one second")
+	}
+	if required && relayAge == 0 {
+		return maxAge, nil
+	}
+	return relayAge, nil
+}
+
+func relayAcceptanceInWindow(accepted, now int64, maxAge time.Duration) bool {
+	return accepted > 0 && accepted <= now && now-accepted <= int64(maxAge/time.Second)
+}
+
 // observeStatus is a one-shot check for a separately operated observer. The
 // caller's clock and age budget constrain replayed replies independently of
 // an HTTP 200 or repeated successful requests. It sends no notifications.
-func observeStatus(ctx context.Context, endpoint string, maxAge time.Duration, requireRelay bool, clock func() time.Time) (observationReceipt, error) {
+func observeStatus(ctx context.Context, endpoint string, maxAge, relayAge time.Duration, clock func() time.Time) (observationReceipt, error) {
 	if maxAge < time.Second {
 		return observationReceipt{}, errors.New("observer age budget must be at least one second")
 	}
@@ -88,9 +102,9 @@ func observeStatus(ctx context.Context, endpoint string, maxAge time.Duration, r
 	receipt := observationReceipt{
 		Schema: 1, ObservedAt: now, CheckedAt: m.CheckedAt, FreshUntil: m.FreshUntil,
 	}
-	if requireRelay {
-		if n.State != "accepted" || n.AcceptedAt <= 0 || n.AcceptedAt > now ||
-			n.AcceptedAt < n.AttemptedAt || now-n.AcceptedAt > int64(maxAge/time.Second) {
+	if relayAge > 0 {
+		if n.State != "accepted" || n.AttemptedAt <= 0 || n.AcceptedAt < n.AttemptedAt ||
+			!relayAcceptanceInWindow(n.AcceptedAt, now, relayAge) {
 			return observationReceipt{}, errors.New("recent SMTP relay acceptance has not been established")
 		}
 		receipt.RelayAcceptedAt = n.AcceptedAt
@@ -107,6 +121,7 @@ func observerCommand(args []string, in io.Reader, out io.Writer) error {
 	endpoint := fs.String("url", "", "explicit monitoring /healthz endpoint")
 	maxAge := fs.Duration("max-age", 11*time.Minute, "independent maximum age and declared freshness window")
 	relay := fs.Bool("require-relay-acceptance", false, "also require a recent observed SMTP relay acceptance; does not prove recipient delivery")
+	maxRelayAge := fs.Duration("max-relay-age", 0, "require SMTP relay acceptance within this age; zero uses -max-age when explicitly required")
 	id := fs.String("receipt-id", "", "emit a JSON receipt with this observer ID on success")
 	if fs.Parse(args) != nil || fs.NArg() != 0 {
 		return errors.New("invalid observer arguments")
@@ -114,7 +129,11 @@ func observerCommand(args []string, in io.Reader, out io.Writer) error {
 	if *id != "" && !observerIDPattern.MatchString(*id) {
 		return errors.New("invalid observer receipt ID")
 	}
-	receipt, err := observeStatus(context.Background(), *endpoint, *maxAge, *relay, time.Now)
+	relayAge, err := relayAgeBudget(*relay, *maxAge, *maxRelayAge)
+	if err != nil {
+		return err
+	}
+	receipt, err := observeStatus(context.Background(), *endpoint, *maxAge, relayAge, time.Now)
 	if err != nil {
 		return err
 	}
@@ -133,9 +152,14 @@ func verifyObservationCommand(args []string, in io.Reader, out io.Writer, clock 
 	maxAge := fs.Duration("max-age", 11*time.Minute, "independent maximum age of the producer round")
 	maxGap := fs.Duration("max-gap", 0, "maximum interval since the last successful observation")
 	relay := fs.Bool("require-relay-acceptance", false, "require a recent relay acceptance recorded by the observer")
+	maxRelayAge := fs.Duration("max-relay-age", 0, "require recorded SMTP relay acceptance within this age; zero uses -max-age when explicitly required")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || !observerIDPattern.MatchString(*id) ||
 		*maxAge < time.Second || *maxGap < time.Second {
 		return errors.New("invalid observation verification arguments")
+	}
+	relayAge, err := relayAgeBudget(*relay, *maxAge, *maxRelayAge)
+	if err != nil {
+		return err
 	}
 	const limit = 1024
 	data, err := io.ReadAll(io.LimitReader(in, limit+1))
@@ -159,7 +183,7 @@ func verifyObservationCommand(args []string, in io.Reader, out io.Writer, clock 
 		return errors.New("monitoring evidence is expired or outside the independent age budget")
 	}
 	if receipt.RelayAcceptedAt < 0 || receipt.RelayAcceptedAt > receipt.ObservedAt ||
-		(*relay && (receipt.RelayAcceptedAt == 0 || now-receipt.RelayAcceptedAt > int64(*maxAge/time.Second))) {
+		(relayAge > 0 && !relayAcceptanceInWindow(receipt.RelayAcceptedAt, now, relayAge)) {
 		return errors.New("recent SMTP relay acceptance has not been established")
 	}
 	_, err = fmt.Fprintln(out, "Observation receipt freshness verified.")

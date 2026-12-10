@@ -64,6 +64,13 @@ func smtpFixture(t *testing.T, phases ...string) (*Mailer, <-chan struct{}) {
 				}
 				c.PrintfLine("250 queued by fixture")
 			case line == "QUIT":
+				if phase == "quit-disconnect" {
+					return
+				}
+				if phase == "quit-refuse" {
+					c.PrintfLine("451 fixture shutdown error")
+					return
+				}
 				c.PrintfLine("221 fixture closed")
 				return
 			default:
@@ -120,6 +127,24 @@ func TestSMTPContextBoundsGreetingAndFinalAcceptance(t *testing.T) {
 	}
 }
 
+func TestSMTPAcceptanceSurvivesSessionCloseFailure(t *testing.T) {
+	for _, phase := range []string{"quit-refuse", "quit-disconnect"} {
+		t.Run(phase, func(t *testing.T) {
+			m, received := smtpFixture(t, phase)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := m.SendContext(ctx, "fixture", "fixture body"); err != nil {
+				t.Fatalf("failure after the positive DATA reply changed relay acceptance: %v", err)
+			}
+			select {
+			case <-received:
+			default:
+				t.Fatal("fixture did not receive a message body")
+			}
+		})
+	}
+}
+
 func TestRelayResultIsVisibleAndNoOpCannotClearFailure(t *testing.T) {
 	w, at := freshWatcher(t)
 	m, _ := smtpFixture(t, "refuse")
@@ -139,7 +164,7 @@ func TestRelayResultIsVisibleAndNoOpCannotClearFailure(t *testing.T) {
 	}
 	endpoint := httptest.NewServer(w.API())
 	defer endpoint.Close()
-	if _, err := observeStatus(context.Background(), endpoint.URL+"/healthz", 11*time.Minute, false, func() time.Time { return at }); err == nil {
+	if _, err := observeStatus(context.Background(), endpoint.URL+"/healthz", 11*time.Minute, 0, func() time.Time { return at }); err == nil {
 		t.Fatal("independent HTTP observer accepted the actual failed relay path")
 	}
 	m, _ = smtpFixture(t, "accepted")
@@ -154,7 +179,7 @@ func TestRelayResultIsVisibleAndNoOpCannotClearFailure(t *testing.T) {
 	if w.monitoringAt(at).State != "fresh" || w.etag(at) == first {
 		t.Fatal("actual new relay acceptance did not recover health and its validator")
 	}
-	if _, err := observeStatus(context.Background(), endpoint.URL+"/healthz", 11*time.Minute, true, func() time.Time { return at }); err != nil {
+	if _, err := observeStatus(context.Background(), endpoint.URL+"/healthz", 11*time.Minute, 11*time.Minute, func() time.Time { return at }); err != nil {
 		t.Fatalf("independent HTTP observer did not see actual new relay acceptance: %v", err)
 	}
 }
