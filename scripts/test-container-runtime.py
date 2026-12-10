@@ -83,6 +83,8 @@ def history(container, previous=None):
                     for key, (count, timestamp) in checks.items()
                 ):
                     return checks
+        elif docker("inspect", "--format", "{{.State.Running}}", container).stdout.strip() != "true":
+            raise AssertionError("Status exited before the history endpoint became usable")
         time.sleep(1)
     raise AssertionError("Status history did not contain the expected persisted checks")
 
@@ -119,7 +121,9 @@ try:
 
     # Model a stopped older container with a root-owned database and parent.
     legacy = volume()
-    helper([mount(legacy)], "chown 0:0 /data && chmod 0755 /data")
+    # Seed the file before starting the old service so Docker treats this as
+    # an existing volume and uses its ownership instead of the image's.
+    helper([mount(legacy)], "chown 0:0 /data && chmod 0755 /data && : > /data/status.db")
     old = start(legacy, "0:0")
     older_history = history(old)
     identity(old, "0:0")
