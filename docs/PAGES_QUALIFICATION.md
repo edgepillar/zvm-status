@@ -71,10 +71,10 @@ ID and the SHA-256 of its complete file manifest.
 
 The read-only package job downloads that exact artifact ID. It rechecks the
 source, Core, exact record bytes, configured endpoints, validity and complete
-file inventory. It packages the verified directory with the Pages upload
-action, downloads the resulting tar by artifact ID and checks every file's
-size and hash, including the manifest itself. Verification reads the tar
-without extracting it.
+file inventory and packages the verified directory with the Pages upload
+action. A separate read-only job downloads the resulting tar by artifact ID
+and checks every file's size and hash, including the manifest itself, without
+extracting the tar.
 
 The environment-protected deploy job has Pages write and OIDC permissions. It
 rechecks the approved validity window after the environment wait and deploys
@@ -140,8 +140,8 @@ day. A separate job downloads the single reported artifact ID and verifies the
 complete file manifest and its independently transferred digest. Both jobs
 check that the root and RPC pages reference nonempty JavaScript, stylesheet and
 any declared font preload files in the bundle at the expected base path. The
-handoff job also uploads the Pages tar, downloads it by artifact ID and verifies
-its contents against the same sealed manifest.
+handoff job also uploads the Pages tar. A separate read-only job downloads it
+by artifact ID and verifies its contents against the same sealed manifest.
 
 The jobs have read-only repository permissions and use a temporary test record.
 This checks the built files and their handoff. Browser execution, connectivity,

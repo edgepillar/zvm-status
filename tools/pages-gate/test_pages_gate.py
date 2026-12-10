@@ -195,18 +195,17 @@ class PagesGateTests(unittest.TestCase):
 
     def test_pages_tar_matches_sealed_site(self):
         manifest, pin = self.sealed()
-        raw = (self.root / gate.MANIFEST).read_bytes()
         archive_path = Path(self.temp.name) / 'artifact.tar'
         with tarfile.open(archive_path, 'w', format=tarfile.GNU_FORMAT) as archive:
             archive.add(self.root, arcname='.')
-        self.assertEqual(pages_archive.verify(archive_path, raw, pin), len(manifest['files']) + 1)
+        self.assertEqual(pages_archive.verify(archive_path, pin), len(manifest['files']) + 1)
 
         asset = self.root / 'app.js'
         asset.write_text(asset.read_text().replace('true', 'null'))
         with tarfile.open(archive_path, 'w', format=tarfile.GNU_FORMAT) as archive:
             archive.add(self.root, arcname='.')
-        with self.assertRaisesRegex(gate.Refused, 'Tar file digest differs'):
-            pages_archive.verify(archive_path, raw, pin)
+        with self.assertRaisesRegex(gate.Refused, 'Tar file set or digest differs'):
+            pages_archive.verify(archive_path, pin)
 
     def test_case_alias_and_hidden_files_refused(self):
         for name in ['INDEX.HTML', '.env']:
