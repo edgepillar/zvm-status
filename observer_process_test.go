@@ -154,6 +154,52 @@ func TestIndependentObserverProcesses(t *testing.T) {
 			w.Write(body)
 		}))
 		observe(t, replay.URL+"/healthz", "")
+		t.Run("observer-stops-before-producer-expiry", func(t *testing.T) {
+			childCtx, stop := context.WithTimeout(ctx, 15*time.Second)
+			defer stop()
+			child := startOwnedProcess(t, childCtx, status, "observe", "-url",
+				replay.URL+"/healthz", "-max-age", "2m", "-require-relay-acceptance",
+				"-receipt-id", "fixture")
+			if err := child.wait(t, 5*time.Second); err != nil {
+				t.Fatalf("observer could not emit receipt: %v", err)
+			}
+			raw := child.output.text(t)
+			var receipt observationReceipt
+			if json.Unmarshal([]byte(raw), &receipt) != nil || receipt.ObserverID != "fixture" {
+				t.Fatal("observer did not emit the expected receipt")
+			}
+			verify := func(gap string) (string, error) {
+				cmd := exec.CommandContext(childCtx, status, "observe", "verify", "-receipt-id", "fixture",
+					"-max-gap", gap, "-max-age", "2m", "-require-relay-acceptance")
+				cmd.Env = []string{"TZ=UTC", "GOMAXPROCS=2", "GORACE=atexit_sleep_ms=0"}
+				cmd.Stdin = strings.NewReader(raw)
+				output := new(processOutput)
+				cmd.Stdout, cmd.Stderr = output, output
+				cmd.WaitDelay = 2 * time.Second
+				err := cmd.Run()
+				return output.text(t), err
+			}
+			if text, err := verify("30s"); err != nil || !strings.Contains(text, "Observation receipt freshness verified.") {
+				t.Fatalf("fresh receipt failed in the separate verifier: %v", err)
+			}
+			const maxGap = 3 * time.Second
+			timer := time.NewTimer(time.Until(time.Unix(receipt.ObservedAt+int64(maxGap/time.Second), 0)))
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-childCtx.Done():
+				t.Fatal("missed-observation fixture exceeded its deadline")
+			}
+			if time.Now().Unix() >= receipt.FreshUntil {
+				t.Fatal("producer evidence expired before the observation interval elapsed")
+			}
+			text, err := verify(maxGap.String())
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 ||
+				!strings.Contains(text, "no successful observation within the configured interval") {
+				t.Fatal("separate verifier did not detect the missed observation")
+			}
+		})
 	}) {
 		if replay != nil {
 			replay.Close()

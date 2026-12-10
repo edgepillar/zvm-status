@@ -63,7 +63,7 @@ func TestIndependentObserverRejectsOutagesAndUntrustedFreshness(t *testing.T) {
 			if phase == "host-death" {
 				srv.Close()
 			}
-			err := observeStatus(context.Background(), srv.URL, 11*time.Minute, require, func() time.Time { return now })
+			_, err := observeStatus(context.Background(), srv.URL, 11*time.Minute, require, func() time.Time { return now })
 			want := phase == "fresh" || phase == "relay-accepted"
 			if (err == nil) != want {
 				t.Fatalf("observer decision differs: %v", err)
@@ -80,7 +80,7 @@ func TestObserverDeadlineAndActualCommand(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if observeStatus(ctx, srv.URL, time.Minute, false, time.Now) == nil {
+	if _, err := observeStatus(ctx, srv.URL, time.Minute, false, time.Now); err == nil {
 		t.Fatal("nonresponding endpoint looked healthy")
 	}
 	w, at := freshWatcher(t)
@@ -90,16 +90,89 @@ func TestObserverDeadlineAndActualCommand(t *testing.T) {
 	health := httptest.NewServer(w.API())
 	defer health.Close()
 	var output bytes.Buffer
-	if err := observerCommand([]string{"-url", health.URL + "/healthz"}, &output); err != nil {
+	if err := observerCommand([]string{"-url", health.URL + "/healthz"}, nil, &output); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "Recipient delivery") {
 		t.Fatal("observer overstated relay/delivery evidence")
 	}
-	if observerCommand([]string{"-url", health.URL + "/healthz", "-require-relay-acceptance"}, &output) == nil {
+	output.Reset()
+	if observerCommand([]string{"-url", health.URL + "/healthz", "-require-relay-acceptance", "-receipt-id", "fixture"}, nil, &output) == nil {
 		t.Fatal("unverified relay was accepted")
 	}
-	if observerCommand([]string{"-url", "http://user:secret@fixture.invalid"}, &output) == nil {
+	if output.Len() != 0 {
+		t.Fatal("a failed observation emitted a receipt")
+	}
+	if observerCommand([]string{"-url", "http://user:secret@fixture.invalid"}, nil, &output) == nil {
 		t.Fatal("user information was accepted")
+	}
+	if err := observerCommand([]string{"-url", health.URL + "/healthz", "-receipt-id", "fixture"}, nil, &output); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(output.Bytes(), []byte(health.URL)) {
+		t.Fatal("receipt included the endpoint")
+	}
+	args := []string{"verify", "-receipt-id", "fixture", "-max-gap", "2m"}
+	if err := observerCommand(args, &output, &bytes.Buffer{}); err != nil {
+		t.Fatalf("verify command refused a fresh receipt: %v", err)
+	}
+}
+
+func TestObserverReceiptExpiresIndependentlyOfProducerRound(t *testing.T) {
+	const observedAt = 1_800_000_000
+	original := observationReceipt{
+		Schema: 1, ObserverID: "fixture", ObservedAt: observedAt,
+		CheckedAt: observedAt - 60, FreshUntil: observedAt + 300,
+		RelayAcceptedAt: observedAt - 30,
+	}
+	for _, tc := range []struct {
+		name    string
+		now     int64
+		gap     string
+		edit    func(*observationReceipt)
+		wantErr string
+	}{
+		{"before missed run", observedAt + 119, "2m", nil, ""},
+		{"missed run at boundary", observedAt + 120, "2m", nil, "no successful observation"},
+		{"producer expired first", observedAt + 300, "6m", nil, "monitoring evidence is expired"},
+		{"receipt in the future", observedAt - 1, "2m", nil, "no successful observation"},
+		{"different observer", observedAt, "2m", func(r *observationReceipt) { r.ObserverID = "secondary" }, "another observer"},
+		{"round after receipt", observedAt + 10, "2m", func(r *observationReceipt) { r.CheckedAt = observedAt + 5 }, "monitoring evidence is expired"},
+		{"missing relay acceptance", observedAt, "2m", func(r *observationReceipt) { r.RelayAcceptedAt = 0 }, "relay acceptance"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt := original
+			if tc.edit != nil {
+				tc.edit(&receipt)
+			}
+			data, err := json.Marshal(receipt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			args := []string{"-receipt-id", "fixture", "-max-gap", tc.gap, "-require-relay-acceptance"}
+			err = verifyObservationCommand(args, bytes.NewReader(data), &out,
+				func() time.Time { return time.Unix(tc.now, 0) })
+			if tc.wantErr == "" {
+				if err != nil || out.Len() == 0 {
+					t.Fatalf("fresh receipt did not verify: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) || out.Len() != 0 {
+				t.Fatalf("got %v, want refusal containing %q and no stdout", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestObserverVerificationRequiresBoundedReceiptAndExplicitInterval(t *testing.T) {
+	now := time.Now
+	for _, input := range []string{"", "{}", strings.Repeat(" ", 1025)} {
+		args := []string{"-receipt-id", "fixture", "-max-gap", "2m"}
+		if verifyObservationCommand(args, strings.NewReader(input), &bytes.Buffer{}, now) == nil {
+			t.Fatal("absent, incomplete or oversized receipt was accepted")
+		}
+	}
+	if verifyObservationCommand([]string{"-receipt-id", "fixture"}, nil, &bytes.Buffer{}, now) == nil {
+		t.Fatal("verifier accepted an unspecified maximum interval")
 	}
 }

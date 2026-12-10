@@ -26,7 +26,7 @@ func env(key, def string) string {
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "observe" {
-		if err := observerCommand(os.Args[2:], os.Stdout); err != nil {
+		if err := observerCommand(os.Args[2:], os.Stdin, os.Stdout); err != nil {
 			log.Print(err)
 			os.Exit(1)
 		}

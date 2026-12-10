@@ -42,6 +42,39 @@ freshness window larger than its own age budget. Use an explicit matching
 budget when changing the server interval. Keep observer and server clocks
 synchronized. Endpoint identities and credentials are omitted from errors.
 
+### Detecting missed observations
+
+A successful observer can emit a versioned JSON receipt instead of the text
+message. Use a distinct, non-sensitive ID for each observer and target pair.
+
+```sh
+./zvm-status observe -url https://status.example.invalid/healthz -max-age 11m \
+  -receipt-id external-status
+```
+
+Have the observer supervisor retain and transfer the receipt only after exit
+zero. Serialize updates or retain the newest completed receipt by
+`observedAt` so an older result cannot replace it. Use trusted storage and
+transport with write access restricted to the observer. The receipt contains
+no URL or credentials. Its ID is a configuration label, not a signature.
+
+Schedule the verifier independently of the observer. Give it the latest receipt
+over standard input with a bounded read deadline in the supervisor. Treat an
+unavailable receipt or nonzero exit as a monitoring failure.
+
+```sh
+./zvm-status observe verify -receipt-id external-status -max-gap 4m -max-age 11m \
+  < latest-observation.json
+```
+
+Set the maximum gap from the scheduled observation interval and allowed
+transport delay. Verification fails when that gap is reached, even while the
+producer's round is still fresh. It also uses the verifier's clock to check
+the producer's original expiry and the configured age budget. When relay
+acceptance is required, pass `-require-relay-acceptance` to both commands.
+During acceptance, stop the observer while the producer remains available and
+confirm the independent supervisor raises the missed-run alert.
+
 ## Notification evidence
 
 `notifications.state` distinguishes `disabled`, `unverified`, `pending`,

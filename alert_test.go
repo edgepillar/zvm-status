@@ -139,7 +139,7 @@ func TestRelayResultIsVisibleAndNoOpCannotClearFailure(t *testing.T) {
 	}
 	endpoint := httptest.NewServer(w.API())
 	defer endpoint.Close()
-	if observeStatus(context.Background(), endpoint.URL+"/healthz", 11*time.Minute, false, func() time.Time { return at }) == nil {
+	if _, err := observeStatus(context.Background(), endpoint.URL+"/healthz", 11*time.Minute, false, func() time.Time { return at }); err == nil {
 		t.Fatal("independent HTTP observer accepted the actual failed relay path")
 	}
 	m, _ = smtpFixture(t, "accepted")
@@ -154,7 +154,7 @@ func TestRelayResultIsVisibleAndNoOpCannotClearFailure(t *testing.T) {
 	if w.monitoringAt(at).State != "fresh" || w.etag(at) == first {
 		t.Fatal("actual new relay acceptance did not recover health and its validator")
 	}
-	if err := observeStatus(context.Background(), endpoint.URL+"/healthz", 11*time.Minute, true, func() time.Time { return at }); err != nil {
+	if _, err := observeStatus(context.Background(), endpoint.URL+"/healthz", 11*time.Minute, true, func() time.Time { return at }); err != nil {
 		t.Fatalf("independent HTTP observer did not see actual new relay acceptance: %v", err)
 	}
 }

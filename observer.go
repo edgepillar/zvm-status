@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"time"
 )
 
@@ -19,73 +20,148 @@ type monitoringReply struct {
 	Monitoring Monitoring `json:"monitoring"`
 }
 
+type observationReceipt struct {
+	Schema          int    `json:"schema"`
+	ObserverID      string `json:"observerId"`
+	ObservedAt      int64  `json:"observedAt"`
+	CheckedAt       int64  `json:"checkedAt"`
+	FreshUntil      int64  `json:"freshUntil"`
+	RelayAcceptedAt int64  `json:"relayAcceptedAt,omitempty"`
+}
+
+var observerIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+func monitoringInWindow(checked, expires, now int64, maxAge time.Duration) bool {
+	seconds := int64(maxAge / time.Second)
+	return checked > 0 && checked <= now && expires > now &&
+		now-checked <= seconds && expires-checked <= seconds
+}
+
 // observeStatus is a one-shot check for a separately operated observer. The
 // caller's clock and age budget constrain replayed replies independently of
 // an HTTP 200 or repeated successful requests. It sends no notifications.
-func observeStatus(ctx context.Context, endpoint string, maxAge time.Duration, requireRelay bool, clock func() time.Time) error {
+func observeStatus(ctx context.Context, endpoint string, maxAge time.Duration, requireRelay bool, clock func() time.Time) (observationReceipt, error) {
 	if maxAge < time.Second {
-		return errors.New("observer age budget must be at least one second")
+		return observationReceipt{}, errors.New("observer age budget must be at least one second")
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
-		return errors.New("observer requires an explicit HTTP(S) monitoring endpoint without user information")
+		return observationReceipt{}, errors.New("observer requires an explicit HTTP(S) monitoring endpoint without user information")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return errors.New("invalid monitoring request")
+		return observationReceipt{}, errors.New("invalid monitoring request")
 	}
 	req.Header.Set("Cache-Control", "no-cache")
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
-		return errors.New("monitoring endpoint is unavailable")
+		return observationReceipt{}, errors.New("monitoring endpoint is unavailable")
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return errors.New("monitoring endpoint is not healthy")
+		return observationReceipt{}, errors.New("monitoring endpoint is not healthy")
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, (32<<10)+1))
 	if err != nil || len(data) > 32<<10 {
-		return errors.New("monitoring response is incomplete or oversized")
+		return observationReceipt{}, errors.New("monitoring response is incomplete or oversized")
 	}
 	var reply monitoringReply
 	d := json.NewDecoder(bytes.NewReader(data))
 	if d.Decode(&reply) != nil || d.Decode(new(any)) != io.EOF || reply.Schema != 1 {
-		return errors.New("unsupported monitoring response")
+		return observationReceipt{}, errors.New("unsupported monitoring response")
 	}
-	now := clock()
+	now := clock().Unix()
 	m := reply.Monitoring
 	if !reply.OK || m.State != "fresh" || m.Failure != "" {
-		return errors.New("monitoring has not established a fresh successful round")
+		return observationReceipt{}, errors.New("monitoring has not established a fresh successful round")
 	}
-	seconds := int64(maxAge / time.Second)
-	if m.CheckedAt <= 0 || m.CheckedAt > now.Unix() || m.FreshUntil <= m.CheckedAt || m.FreshUntil <= now.Unix() || now.Unix()-m.CheckedAt > seconds || m.FreshUntil-m.CheckedAt > seconds {
-		return errors.New("monitoring evidence is expired or outside the independent age budget")
+	if !monitoringInWindow(m.CheckedAt, m.FreshUntil, now, maxAge) {
+		return observationReceipt{}, errors.New("monitoring evidence is expired or outside the independent age budget")
 	}
 	n := m.Notifications
 	if n.State == "failed" {
-		return errors.New("notification path reports a failed relay attempt")
+		return observationReceipt{}, errors.New("notification path reports a failed relay attempt")
 	}
-	if requireRelay && (n.State != "accepted" || n.AcceptedAt <= 0 || n.AcceptedAt > now.Unix() || n.AcceptedAt < n.AttemptedAt || now.Unix()-n.AcceptedAt > seconds) {
-		return errors.New("recent SMTP relay acceptance has not been established")
+	receipt := observationReceipt{
+		Schema: 1, ObservedAt: now, CheckedAt: m.CheckedAt, FreshUntil: m.FreshUntil,
 	}
-	return nil
+	if requireRelay {
+		if n.State != "accepted" || n.AcceptedAt <= 0 || n.AcceptedAt > now ||
+			n.AcceptedAt < n.AttemptedAt || now-n.AcceptedAt > int64(maxAge/time.Second) {
+			return observationReceipt{}, errors.New("recent SMTP relay acceptance has not been established")
+		}
+		receipt.RelayAcceptedAt = n.AcceptedAt
+	}
+	return receipt, nil
 }
 
-func observerCommand(args []string, out io.Writer) error {
+func observerCommand(args []string, in io.Reader, out io.Writer) error {
+	if len(args) > 0 && args[0] == "verify" {
+		return verifyObservationCommand(args[1:], in, out, time.Now)
+	}
 	fs := flag.NewFlagSet("observe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	endpoint := fs.String("url", "", "explicit monitoring /healthz endpoint")
 	maxAge := fs.Duration("max-age", 11*time.Minute, "independent maximum age and declared freshness window")
 	relay := fs.Bool("require-relay-acceptance", false, "also require a recent observed SMTP relay acceptance; does not prove recipient delivery")
+	id := fs.String("receipt-id", "", "emit a JSON receipt with this observer ID on success")
 	if fs.Parse(args) != nil || fs.NArg() != 0 {
 		return errors.New("invalid observer arguments")
 	}
-	if err := observeStatus(context.Background(), *endpoint, *maxAge, *relay, time.Now); err != nil {
+	if *id != "" && !observerIDPattern.MatchString(*id) {
+		return errors.New("invalid observer receipt ID")
+	}
+	receipt, err := observeStatus(context.Background(), *endpoint, *maxAge, *relay, time.Now)
+	if err != nil {
 		return err
 	}
-	_, err := fmt.Fprintln(out, "Probe freshness verified. Recipient delivery and independent observer placement remain operator acceptance requirements.")
+	if *id != "" {
+		receipt.ObserverID = *id
+		return json.NewEncoder(out).Encode(receipt)
+	}
+	_, err = fmt.Fprintln(out, "Probe freshness verified. Recipient delivery and independent observer placement remain operator acceptance requirements.")
+	return err
+}
+
+func verifyObservationCommand(args []string, in io.Reader, out io.Writer, clock func() time.Time) error {
+	fs := flag.NewFlagSet("observe verify", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	id := fs.String("receipt-id", "", "expected observer ID")
+	maxAge := fs.Duration("max-age", 11*time.Minute, "independent maximum age of the producer round")
+	maxGap := fs.Duration("max-gap", 0, "maximum interval since the last successful observation")
+	relay := fs.Bool("require-relay-acceptance", false, "require a recent relay acceptance recorded by the observer")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || !observerIDPattern.MatchString(*id) ||
+		*maxAge < time.Second || *maxGap < time.Second {
+		return errors.New("invalid observation verification arguments")
+	}
+	const limit = 1024
+	data, err := io.ReadAll(io.LimitReader(in, limit+1))
+	if err != nil || len(data) > limit {
+		return errors.New("observation receipt is incomplete or oversized")
+	}
+	var receipt observationReceipt
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&receipt) != nil || decoder.Decode(new(any)) != io.EOF ||
+		receipt.Schema != 1 || receipt.ObserverID != *id {
+		return errors.New("observation receipt is absent, invalid or for another observer")
+	}
+	now := clock().Unix()
+	if receipt.ObservedAt <= 0 || receipt.ObservedAt > now ||
+		now-receipt.ObservedAt >= int64(*maxGap/time.Second) {
+		return errors.New("no successful observation within the configured interval")
+	}
+	if receipt.CheckedAt > receipt.ObservedAt ||
+		!monitoringInWindow(receipt.CheckedAt, receipt.FreshUntil, now, *maxAge) {
+		return errors.New("monitoring evidence is expired or outside the independent age budget")
+	}
+	if receipt.RelayAcceptedAt < 0 || receipt.RelayAcceptedAt > receipt.ObservedAt ||
+		(*relay && (receipt.RelayAcceptedAt == 0 || now-receipt.RelayAcceptedAt > int64(*maxAge/time.Second))) {
+		return errors.New("recent SMTP relay acceptance has not been established")
+	}
+	_, err = fmt.Fprintln(out, "Observation receipt freshness verified.")
 	return err
 }
