@@ -69,18 +69,21 @@ wallet, chain or application-semantic tests. The build then seals the completed
 directory and passes two independent workflow outputs: its immutable artifact
 ID and the SHA-256 of its complete file manifest.
 
-The environment-protected deployment job downloads that exact artifact ID. It
-installs no application dependencies and does not rebuild. It rechecks source,
-Core, exact record bytes, configured endpoints, current validity and the complete
-file/size/hash set against the manifest digest from the build job. Added,
-removed or changed files, or a rewritten manifest, refuse publication. Only
-after this check are the same directory bytes packaged for Pages and submitted
-by the existing Pages deployment action. The workflow must remain trusted and
-its successful build output must not be forged; the gate is not a sandbox
-against an administrator or a concurrently hostile same-user process.
+The read-only package job downloads that exact artifact ID. It rechecks the
+source, Core, exact record bytes, configured endpoints, validity and complete
+file inventory and packages the verified directory with the Pages upload
+action. A separate read-only job downloads the resulting tar by artifact ID
+and checks every file's size and hash, including the manifest itself, without
+extracting the tar.
+
+The environment-protected deploy job has Pages write and OIDC permissions. It
+rechecks the approved validity window after the environment wait and deploys
+the verified package by the name reported by the package job. The name binds
+the package to its producing run and attempt. The gate depends on trusted
+workflow source and authenticated outputs from the build and package jobs.
 
 The intermediate artifact is retained for one day and uses no compression.
-This handoff separates dependency installation from Pages write/OIDC authority.
+Dependency installation and package verification run with read-only access.
 The [upload](https://github.com/actions/upload-artifact) and
 [download](https://github.com/actions/download-artifact) actions use their
 explicit artifact ID interface; the final
@@ -136,7 +139,9 @@ producer seals the bundle with the production checker and uploads it for one
 day. A separate job downloads the single reported artifact ID and verifies the
 complete file manifest and its independently transferred digest. Both jobs
 check that the root and RPC pages reference nonempty JavaScript, stylesheet and
-any declared font preload files in the bundle at the expected base path.
+any declared font preload files in the bundle at the expected base path. The
+handoff job also uploads the Pages tar. A separate read-only job downloads it
+by artifact ID and verifies its contents against the same sealed manifest.
 
 The jobs have read-only repository permissions and use a temporary test record.
 This checks the built files and their handoff. Browser execution, connectivity,

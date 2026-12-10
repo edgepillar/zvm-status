@@ -70,42 +70,97 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  deploy:
+  package:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      artifact_name: ${{ steps.select.outputs.name }}
+      artifact_id: ${{ steps.pages.outputs.artifact_id }}
+      valid_from: ${{ steps.verify.outputs.valid_from }}
+      valid_until: ${{ steps.verify.outputs.valid_until }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Select one build artifact and name the Pages package
+        id: select
+        env:
+          BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+        run: |
+          [[ "$BUILD_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          printf 'name=github-pages-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/qualified-status-site
+          merge-multiple: true
+      - name: Verify the exact build manifest, bytes, configuration and current validity
+        id: verify
+        env:
+          EXPECTED_MANIFEST_SHA256: ${{ needs.build.outputs.manifest_sha256 }}
+        run: >-
+          python3 -B tools/pages-gate/pages_gate.py verify --github-output
+          --artifact "$RUNNER_TEMP/qualified-status-site"
+          --manifest-sha256 "$EXPECTED_MANIFEST_SHA256"
+          --source "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"
+          --core "$(git rev-parse HEAD:zvm-core)"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        id: pages
+        with:
+          name: ${{ steps.select.outputs.name }}
+          path: ${{ runner.temp }}/qualified-status-site
+          retention-days: 1
+
+  verify-package:
+    needs: [build, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Require one uploaded Pages artifact
+        env:
+          PAGES_ARTIFACT_ID: ${{ needs.package.outputs.artifact_id }}
+        run: '[[ "$PAGES_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact_id }}
+          path: ${{ runner.temp }}/verified-status-pages
+          merge-multiple: true
+      - name: Verify the uploaded Pages tar against the sealed manifest
+        env:
+          EXPECTED_MANIFEST_SHA256: ${{ needs.build.outputs.manifest_sha256 }}
+        run: >-
+          python3 -B tools/pages-gate/pages_archive.py
+          --archive "$RUNNER_TEMP/verified-status-pages/artifact.tar"
+          --manifest-sha256 "$EXPECTED_MANIFEST_SHA256"
+
+  deploy:
+    needs: [package, verify-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      # No dependency installation or rebuild occurs in the privileged job.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact_id }}
-          path: _qualified_site
-          merge-multiple: true
-      - name: Verify the exact build manifest, bytes, configuration and current validity
+      - name: Require the deployment record to remain current after environment approval
         env:
-          EXPECTED_MANIFEST_SHA256: ${{ needs.build.outputs.manifest_sha256 }}
-        run: >-
-          python3 -B tools/pages-gate/pages_gate.py verify
-          --artifact "$GITHUB_WORKSPACE/_qualified_site"
-          --manifest-sha256 "$EXPECTED_MANIFEST_SHA256"
-          --source "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"
-          --core "$(git rev-parse HEAD:zvm-core)"
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
-        with:
-          name: github-pages-${{ github.run_id }}
-          path: _qualified_site
-          retention-days: 1
+          LC_ALL: C
+          VALID_FROM: ${{ needs.package.outputs.valid_from }}
+          VALID_UNTIL: ${{ needs.package.outputs.valid_until }}
+        run: |
+          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if [[ -z "$VALID_FROM" || -z "$VALID_UNTIL" ||
+                "$now" < "$VALID_FROM" || "$now" > "$VALID_UNTIL" || "$now" == "$VALID_UNTIL" ]]; then
+            echo "The approved deployment record is outside its validity window." >&2
+            exit 1
+          fi
       - id: deploy
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
         with:
-          artifact_name: github-pages-${{ github.run_id }}
+          artifact_name: ${{ needs.package.outputs.artifact_name }}

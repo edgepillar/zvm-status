@@ -7,11 +7,13 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import pages_gate as gate
+import pages_archive
 
 class PagesGateTests(unittest.TestCase):
     def setUp(self):
@@ -191,6 +193,20 @@ class PagesGateTests(unittest.TestCase):
         with self.assertRaises(gate.Refused):
             gate.verify(self.root, **self.args(now=gate.timestamp(self.record['validUntil'])), manifest_sha256=pin)
 
+    def test_pages_tar_matches_sealed_site(self):
+        manifest, pin = self.sealed()
+        archive_path = Path(self.temp.name) / 'artifact.tar'
+        with tarfile.open(archive_path, 'w', format=tarfile.GNU_FORMAT) as archive:
+            archive.add(self.root, arcname='.')
+        self.assertEqual(pages_archive.verify(archive_path, pin), len(manifest['files']) + 1)
+
+        asset = self.root / 'app.js'
+        asset.write_text(asset.read_text().replace('true', 'null'))
+        with tarfile.open(archive_path, 'w', format=tarfile.GNU_FORMAT) as archive:
+            archive.add(self.root, arcname='.')
+        with self.assertRaisesRegex(gate.Refused, 'Tar file set or digest differs'):
+            pages_archive.verify(archive_path, pin)
+
     def test_case_alias_and_hidden_files_refused(self):
         for name in ['INDEX.HTML', '.env']:
             with self.subTest(name=name):
@@ -243,8 +259,11 @@ class PagesGateTests(unittest.TestCase):
         sealed=subprocess.run(command+['seal','--artifact',str(self.root),'--github-output']+tail,env=env,capture_output=True,timeout=10)
         self.assertEqual(sealed.returncode,0,sealed.stderr)
         pin=json.loads(sealed.stdout)['manifestSha256']; self.assertEqual(output.read_text(),'manifest_sha256='+pin+'\n')
-        verified=subprocess.run(command+['verify','--artifact',str(self.root),'--manifest-sha256',pin]+tail,env=env,capture_output=True,timeout=10)
+        output.write_text('')
+        verified=subprocess.run(command+['verify','--artifact',str(self.root),'--manifest-sha256',pin,'--github-output']+tail,env=env,capture_output=True,timeout=10)
         self.assertEqual(verified.returncode,0,verified.stderr)
+        self.assertEqual(output.read_text(), 'valid_from=' + self.record['validFrom'] + '\n'
+            + 'valid_until=' + self.record['validUntil'] + '\n')
         env['PAGES_APPROVED_DEPLOYMENT_SHA256']='secret-private-context'
         refused=subprocess.run(command+['check']+tail,env=env,capture_output=True,timeout=10)
         self.assertEqual(refused.returncode,1)
