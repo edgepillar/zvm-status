@@ -41,6 +41,8 @@ func main() {
 		relayer   = flag.String("relayer", env("STATUS_RELAYER", ""), "the relayer, which is not public; empty to skip ($STATUS_RELAYER)")
 		bridge    = flag.String("bridge", env("STATUS_BRIDGE", ""), "the bridge, which is not public; empty to skip ($STATUS_BRIDGE)")
 		bots      = flag.String("bots", env("STATUS_BOTS", ""), "Telegram bots whose pages are checked, comma-separated (rain, bullet); empty for none ($STATUS_BOTS)")
+		agreement = flag.String("agreement-config", env("STATUS_AGREEMENT_CONFIG", ""), "independent release pins and node base URLs for block agreement; empty disables ($STATUS_AGREEMENT_CONFIG)")
+		bootstrap = flag.Bool("agreement-bootstrap", false, "initialize one missing agreement checkpoint after observations, then exit; never replace existing evidence")
 		public    = flag.String("public", env("STATUS_PUBLIC", ""), "base URL named in alert emails ($STATUS_PUBLIC)")
 		every     = flag.Duration("every", 5*time.Minute, "how often every component is checked")
 		retain    = flag.Duration("retain", 30*24*time.Hour, "how long history is kept")
@@ -53,8 +55,37 @@ func main() {
 	if *every < time.Second || *every > (time.Duration(1<<63-1)-time.Minute)/2 {
 		log.Fatal("-every must be at least one second and permit a bounded freshness window")
 	}
-	if *origin == "" {
+	if *bootstrap && (*agreement == "" || *once || *testAlert) {
+		log.Fatal("agreement bootstrap requires its configuration and cannot be combined with -once or -test-alert")
+	}
+	if *origin == "" && !*bootstrap {
 		log.Fatal("-origin is not set: pass it, or set STATUS_ORIGIN")
+	}
+	if *bootstrap {
+		prober := NewProber("", "", "", "", "", *slow)
+		raw, err := readAgreementConfig(*agreement)
+		if err == nil {
+			err = prober.WithAgreement(raw)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		store, err := OpenStore(*dbPath)
+		if err != nil {
+			log.Fatal("cannot open agreement checkpoint storage")
+		}
+		defer store.db.Close()
+		if err := prober.WithAgreementStore(store, true); err != nil {
+			log.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		detail, err := prober.agreement.check(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("Agreement checkpoint initialized. " + detail)
+		return
 	}
 
 	mailer := &Mailer{
@@ -80,7 +111,30 @@ func main() {
 	}
 
 	prober := NewProber(*origin, *host, *edge, *relayer, *bridge, *slow).WithBots(*bots)
+	if *agreement != "" {
+		raw, err := readAgreementConfig(*agreement)
+		if err == nil {
+			err = prober.WithAgreement(raw)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	comps := prober.Components()
+	var store *Store
+	if !*once || prober.agreement != nil {
+		var err error
+		store, err = OpenStore(*dbPath)
+		if err != nil {
+			log.Fatal("cannot open status storage")
+		}
+		defer store.db.Close()
+		if prober.agreement != nil {
+			if err := prober.WithAgreementStore(store, false); err != nil {
+				log.Fatal(err)
+			}
+		}
+	}
 
 	if *once {
 		for _, c := range comps {
@@ -90,10 +144,6 @@ func main() {
 		return
 	}
 
-	store, err := OpenStore(*dbPath)
-	if err != nil {
-		log.Fatalf("open %s: %v", *dbPath, err)
-	}
 	if !mailer.Configured() {
 		log.Printf("SMTP_HOST is not set: outages are recorded but nobody is emailed")
 	}

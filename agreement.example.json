@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "expected": {
+    "chainId": "7340470",
+    "genesisHash": "0xb1cc9f083469c2cf4b6f46fe2278681d10d54f4d55f864b9d6e50c0847b36376",
+    "rollupSha256": "310c8a0d8e539d6a075bb62fcad98144e97442a55a2d091f4ffb4735d24dc30e",
+    "manifestSha256": "228382dd09c76bdc82f3b2822c78750a02c8b9defab94220ca2a9c89eb632de9",
+    "epochSha256": "270e91c01aa42770d7058ee14ed91a8566d7b7b3976a593648f0b005b6c9ae59"
+  },
+  "nodes": [
+    {
+      "id": "node-a",
+      "url": "https://node-a.example.invalid/zvm"
+    },
+    {
+      "id": "node-b",
+      "url": "https://node-b.example.invalid/zvm"
+    }
+  ]
+}

@@ -17,6 +17,53 @@ permissions:
 
 # Linux, as most people who build this will be on.
 jobs:
+  node-agreement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EXPECTED_NODE: "83d2b8a191c80ebd8d1aada333cf62d8bb325e28"
+      EXPECTED_NODE_CORE: "9625a0f208fa835c30a21a125b13988768d4eb6e"
+      GOWORK: "off"
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: edgepillar/zvm-node
+          ref: ${{ env.EXPECTED_NODE }}
+          path: .ci/epoch-node
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            .ci/epoch-node/go.sum
+      - name: Export the actual Node release and epoch responses
+        working-directory: .ci/epoch-node
+        env:
+          ZVM_TEST_STATUS_AGREEMENT_EXPORT: ${{ runner.temp }}/node-agreement-wire.json
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_NODE"
+          test "$(git rev-parse HEAD:zvm-core)" = "$EXPECTED_NODE_CORE"
+          test "$(git -C zvm-core rev-parse HEAD)" = "$EXPECTED_NODE_CORE"
+          go test -json -count=1 -timeout=2m -run '^TestReleaseConfigurationUsesTheExactVerifiedStartupBytes$' ./nodecmd
+          test -s "$ZVM_TEST_STATUS_AGREEMENT_EXPORT"
+          sha256sum "$ZVM_TEST_STATUS_AGREEMENT_EXPORT"
+      - name: Require Status agreement with the pinned Node responses
+        env:
+          ZVM_TEST_STATUS_AGREEMENT_IMPORT: ${{ runner.temp }}/node-agreement-wire.json
+        run: |
+          set -o pipefail
+          go test -race -json -count=1 -timeout=3m -run '^TestAgreementConsumesPinnedNodeWire$' . | tee "$RUNNER_TEMP/status-node-agreement.jsonl"
+          jq -es '
+            [.[] | select(.Package == "github.com/Zenoglyphs-VM/zvm-status" and .Test == "TestAgreementConsumesPinnedNodeWire" and .Action == "pass")]
+            | length == 1
+          ' "$RUNNER_TEMP/status-node-agreement.jsonl"
+
   go:
     runs-on: ubuntu-latest
     timeout-minutes: 10

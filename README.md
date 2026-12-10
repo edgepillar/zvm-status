@@ -47,3 +47,19 @@ GitHub Actions), built with the organisation's `ZVM_NODE`, `ZVM_GATEWAY` and
 MIT licence.
 
 The full guide, with how it works and why: [docs/GUIDE.md](docs/GUIDE.md).
+
+For an opt-in comparison of independently configured nodes at a common finalized
+height, with pinned release/configuration identity, see
+[node agreement observations](docs/AGREEMENT.md). Endpoint liveness alone does
+not establish agreement.
+
+The API and node-agreement probes also refuse an explicit protocol hold reported
+by a node, including one that still serves its chain ID and historical finalized
+blocks. Malformed or ambiguous protocol state is down. Legacy replies without
+protocol state remain compatible and do not prove activation enforcement.
+
+Agreement policy schema 2 permits one to eight independently accepted source
+release cohorts under the same chain/configuration/epoch pins. A cohort switch
+within one observation is down; a stable reviewed rollout retains the same
+checkpoint and progress age. This is monitoring admission, not release, wallet
+or production activation authorization. See the [cohort policy](docs/AGREEMENT.md#accepted-source-release-cohorts).

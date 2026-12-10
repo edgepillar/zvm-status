@@ -18,7 +18,7 @@ type Store struct {
 
 func OpenStore(path string) (*Store, error) {
 	// WAL so the API can read while a round is being written.
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(5000)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -46,8 +46,23 @@ CREATE TABLE IF NOT EXISTS incidents (
   alerted   INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS incidents_by_start ON incidents (started);
+
+-- Protected agreement evidence is independent of the rolling check history.
+-- Heights remain exact uint64 quantities, never SQLite signed integers.
+CREATE TABLE IF NOT EXISTS agreement_checkpoints (
+  scope          TEXT PRIMARY KEY NOT NULL,
+  schema         INTEGER NOT NULL,
+  chain_id       TEXT NOT NULL,
+  genesis_hash   TEXT NOT NULL,
+  epoch_sha256   TEXT NOT NULL,
+  block_number   TEXT NOT NULL,
+  block_hash     TEXT NOT NULL,
+  progressed_at  INTEGER NOT NULL,
+  revision       INTEGER NOT NULL
+);
 `)
 	if err != nil {
+		db.Close()
 		return nil, err
 	}
 	return &Store{db: db}, nil

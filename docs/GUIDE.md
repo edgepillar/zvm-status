@@ -47,6 +47,11 @@ Seventeen components, grouped the way a visitor would name them:
 | Bridge | its own `/status` | its last vault sweep worked, and one worked in the last 10 min |
 | Cloudflare edge | `GET /zvm/healthz` on the public URL | the tunnel is up |
 
+The bridge also exposes named step results and completion times. A failed or
+canceled payout step remains degraded even if a later no-op succeeded or the
+aggregate flag is inconsistent. A healthy verdict without a valid success time,
+or with a time more than a minute in the future, is refused.
+
 The relayer and bridge have no public path, so they are asked for their own
 `/status` by name on the network they share (`-relayer`, `-bridge`). They are on
 the page because they are what a user is actually waiting on when a

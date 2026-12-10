@@ -59,6 +59,26 @@ func TestRelayerIdleIsNotStuck(t *testing.T) {
 	}
 }
 
+func TestRelayerRecoveryReadinessCannotLookLikeAHealthyIdleQueue(t *testing.T) {
+	var ready atomic.Bool
+	srv := serve(t, 200, func() string {
+		value := "false"
+		if ready.Load() {
+			value = "true"
+		}
+		return `{"ready":` + value + `,"queued":0,"posted":0,"publishErrors":0}`
+	})
+	p := NewProber("http://unused", "", "", srv.URL, "", time.Second)
+	c := component(p, "relayer")
+	if r := p.Check(context.Background(), c); r.Status != Down || !strings.Contains(r.Detail, "recovery is not ready") {
+		t.Fatalf("unavailable admission looked idle/operational: %s (%s)", r.Status, r.Detail)
+	}
+	ready.Store(true)
+	if r := p.Check(context.Background(), c); r.Status != OK {
+		t.Fatalf("successful readiness could not recover: %s (%s)", r.Status, r.Detail)
+	}
+}
+
 func TestRelayerNewPublishErrorsAreDegraded(t *testing.T) {
 	var errs atomic.Int64
 	errs.Store(3) // errors from before the prober started are not news
@@ -92,6 +112,11 @@ func TestBridgeGrading(t *testing.T) {
 	}{
 		{"healthy", 200, completeBridgeReport(time.Now().UTC()), OK, "6 paid"},
 		{"last sweep failed", 200, `{"healthy":false,"lastOkAt":"` + recent + `","lastError":"receive: plasma"}`, Degraded, "receive: plasma"},
+		{"payout failure before no-op", 200, `{"healthy":true,"lastOkAt":"` + recent + `","steps":{"pay_withdrawals":{"state":"failed","error":"fixture payout refused"},"fund_plasma":{"state":"succeeded"}}}`, Degraded, "pay_withdrawals failed: fixture payout refused"},
+		{"canceled step", 200, `{"healthy":true,"lastOkAt":"` + recent + `","steps":{"confirm_payouts":{"state":"canceled","error":"context canceled"}}}`, Degraded, "confirm_payouts canceled"},
+		{"missing success time", 200, `{"healthy":true}`, Down, "no successful sweep time"},
+		{"invalid success time", 200, `{"healthy":true,"lastOkAt":"invalid"}`, Down, "invalid last successful sweep time"},
+		{"future success time", 200, `{"healthy":true,"lastOkAt":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`, Down, "sweep time is in the future"},
 		{"loop stopped", 200, `{"healthy":true,"lastOkAt":"` + stale + `","lastError":"sign: no quorum"}`, Down, "no successful sweep for 25m0s: sign: no quorum"},
 		{"cannot reach its chains", 502, `dial tcp: connection refused`, Down, "HTTP 502"},
 	}

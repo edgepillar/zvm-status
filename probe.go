@@ -77,9 +77,10 @@ type Prober struct {
 	// a bot needs a token to run, so a stack without one, such as
 	// zvm-devnet, does not serve them, and listing them anyway made two
 	// rows that failed every round.
-	bots   map[string]bool
-	slow   time.Duration
-	client *http.Client
+	bots      map[string]bool
+	slow      time.Duration
+	client    *http.Client
+	agreement *agreementProbe
 }
 
 func NewProber(origin, host, edge, relayer, bridge string, slow time.Duration) *Prober {
@@ -160,6 +161,9 @@ func (p *Prober) Components() []*Component {
 	}
 	if p.edge != "" {
 		cs = append(cs, &Component{ID: "edge", Name: "Cloudflare edge", Group: "Edge", Description: "the public URL through the CDN, from outside", probe: p.edgeCheck})
+	}
+	if p.agreement != nil {
+		cs = append(cs, &Component{ID: "node-agreement", Name: "Node agreement", Group: "ZVM", Description: "configured nodes, pinned release/configuration and a common finalized block", probe: p.agreement.check})
 	}
 	return cs
 }
@@ -338,8 +342,12 @@ func (p *Prober) zvmAPI(ctx context.Context) (string, error) {
 			ChainID json.Number `json:"chainId"`
 		} `json:"l2"`
 	}
-	if json.Unmarshal(body, &info) != nil || info.L2.ChainID == "" {
+	var fields map[string]json.RawMessage
+	if agreementJSON(body, &fields, false) != nil || json.Unmarshal(body, &info) != nil || info.L2.ChainID == "" {
 		return "", errors.New("/api/info answered without a chain id")
+	}
+	if err := nodeProtocolObservation(fields); err != nil {
+		return "", err
 	}
 	return "chain " + info.L2.ChainID.String(), nil
 }
@@ -429,12 +437,16 @@ func (p *Prober) getJSON(ctx context.Context, url string, out any) error {
 func (p *Prober) relayerCheck(c *Component) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		var st struct {
+			Ready         *bool `json:"ready"`
 			Queued        int64 `json:"queued"`
 			Posted        int64 `json:"posted"`
 			PublishErrors int64 `json:"publishErrors"`
 		}
 		if err := p.getJSON(ctx, p.relayer+"/status", &st); err != nil {
 			return "", err
+		}
+		if st.Ready != nil && !*st.Ready {
+			return "", errors.New("relayer recovery is not ready; admission is unavailable")
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
