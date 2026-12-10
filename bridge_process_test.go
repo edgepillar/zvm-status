@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,8 +144,9 @@ func (f *bridgeRPCFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		ID     json.RawMessage `json:"id"`
-		Method string          `json:"method"`
+		ID     json.RawMessage   `json:"id"`
+		Method string            `json:"method"`
+		Params []json.RawMessage `json:"params"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&request) != nil {
 		http.Error(w, "invalid fixture request", http.StatusBadRequest)
@@ -186,6 +188,13 @@ func (f *bridgeRPCFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ledger.getAccountInfoByAddress":
 		result = map[string]any{"accountHeight": 0, "balanceInfoMap": map[string]any{}}
 	case "ledger.getUnreceivedBlocksByAddress":
+		f.mu.Lock()
+		mode := f.mode
+		f.mu.Unlock()
+		if mode == "missing-deposit-count" && len(request.Params) == 3 && string(request.Params[2]) == "1" {
+			result = map[string]any{"list": []any{}}
+			break
+		}
 		result = map[string]any{"count": 0, "list": []any{}, "more": false}
 	case "ledger.getFrontierMomentum":
 		result = map[string]any{"height": 1}
@@ -205,6 +214,10 @@ func (f *bridgeRPCFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func TestBridgeStatusProcesses(t *testing.T) {
 	bridgeBinary := processBinary(t, "B02_PROCESS_BRIDGE")
 	statusBinary := processBinary(t, "B02_PROCESS_STATUS")
+	producerPin := os.Getenv("B02_PROCESS_BRIDGE_REVISION")
+	if decoded, err := hex.DecodeString(producerPin); err != nil || len(decoded) != 20 || hex.EncodeToString(decoded) != producerPin {
+		t.Fatal("the verified Bridge source revision is required")
+	}
 	config := os.Getenv("B02_PROCESS_ROLLUP")
 	if !filepath.IsAbs(config) {
 		t.Fatal("the pinned public devnet rollup configuration is required")
@@ -296,7 +309,7 @@ func TestBridgeStatusProcesses(t *testing.T) {
 		if found != 1 {
 			t.Fatal("Status command did not produce exactly one bridge observation")
 		}
-		evidence, _ := json.Marshal(map[string]any{"case": t.Name(), "producer_pin": "3734f2e967933952c8f513cfcac355e3e4b5f242",
+		evidence, _ := json.Marshal(map[string]any{"case": t.Name(), "producer_pin": producerPin,
 			"producer_entrypoint": "zvm-bridge bridge", "consumer_entrypoint": "zvm-status -once",
 			"distinct_processes": true, "consumer_actual_exit": 0, "bridge_result": want,
 			"dependencies": "loopback read-only NoM/EVM fixtures", "other_components_qualified": false})
@@ -304,7 +317,15 @@ func TestBridgeStatusProcesses(t *testing.T) {
 	}
 	if !t.Run("complete_sweep", func(t *testing.T) {
 		await(t, func(s state) bool { return s.Healthy && !s.Sweeping && s.LastOK != "" })
-		observe(t, "operational", "paid")
+		observe(t, "operational", "0 paid · 0 deposits waiting")
+	}) {
+		return
+	}
+	if !t.Run("unavailable_deposit_count_after_complete_sweep", func(t *testing.T) {
+		fixture.modeTo("missing-deposit-count")
+		defer fixture.modeTo("ok")
+		await(t, func(s state) bool { return s.Healthy && !s.Sweeping && s.LastOK != "" })
+		observe(t, "degraded", "deposit queue count is unavailable")
 	}) {
 		return
 	}
@@ -352,5 +373,5 @@ func TestBridgeStatusProcesses(t *testing.T) {
 	if len(unexpected) != 0 {
 		t.Fatal("unexpected or write RPC attempted against the fixture")
 	}
-	fmt.Println("B02_PROCESS_CLOSED producer_joined=true consumer_processes_joined=5 unexpected_RPCs=0 public_RPCs=0")
+	fmt.Println("B02_PROCESS_CLOSED producer_joined=true consumer_processes_joined=6 unexpected_RPCs=0 public_RPCs=0")
 }

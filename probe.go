@@ -489,8 +489,8 @@ type bridgeHealthReport struct {
 	LastSweepAt        string                      `json:"lastSweepAt"`
 	Sweeping           *bool                       `json:"sweepInProgress"`
 	LastError          string                      `json:"lastError"`
-	UnreceivedDeposits int                         `json:"unreceivedDeposits"`
-	Payouts            map[string]int              `json:"payouts"`
+	UnreceivedDeposits *uint64                     `json:"unreceivedDeposits"`
+	Payouts            map[string]uint64           `json:"payouts"`
 	Steps              map[string]bridgeHealthStep `json:"steps"`
 }
 
@@ -560,7 +560,16 @@ func (p *Prober) bridgeCheck(ctx context.Context) (string, error) {
 		}
 		priorFinish = finish
 	}
-	return fmt.Sprintf("%d paid · %d deposits waiting", st.Payouts["paid"], st.UnreceivedDeposits), nil
+	if st.Payouts == nil && st.UnreceivedDeposits == nil {
+		return "", degraded("deposit and payout counts are unavailable")
+	}
+	if st.Payouts == nil {
+		return "", degraded("payout counts are unavailable")
+	}
+	if st.UnreceivedDeposits == nil {
+		return "", degraded("deposit queue count is unavailable")
+	}
+	return fmt.Sprintf("%d paid · %d deposits waiting", st.Payouts["paid"], *st.UnreceivedDeposits), nil
 }
 
 func (p *Prober) edgeCheck(ctx context.Context) (string, error) {

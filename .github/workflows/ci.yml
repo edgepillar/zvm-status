@@ -203,6 +203,8 @@ jobs:
   bridge-process:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      B02_PROCESS_BRIDGE_REVISION: dbbbcb57361a33f755efcef3a6387efb61206de9
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -211,7 +213,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: edgepillar/zvm-bridge
-          ref: f019458a8d146d1281f19e50620a14aebc3d5636
+          ref: ${{ env.B02_PROCESS_BRIDGE_REVISION }}
           path: .ci/bridge
           submodules: true
           persist-credentials: false
@@ -220,7 +222,7 @@ jobs:
           go-version-file: go.mod
       - name: Verify exact producer and Core sources
         run: |
-          test "$(git -C .ci/bridge rev-parse HEAD)" = f019458a8d146d1281f19e50620a14aebc3d5636
+          test "$(git -C .ci/bridge rev-parse HEAD)" = "$B02_PROCESS_BRIDGE_REVISION"
           test "$(git -C .ci/bridge/zvm-core rev-parse HEAD)" = 29e6d9b30be94de3772c850c7a1e9811585a8833
       - name: Build both production commands with race instrumentation
         run: |

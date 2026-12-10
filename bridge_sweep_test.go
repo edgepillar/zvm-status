@@ -15,7 +15,7 @@ func completeBridgeReport(now time.Time) string {
 		start := at.Add(-time.Second + time.Duration(i)*100*time.Millisecond)
 		steps[name] = map[string]any{"state": "succeeded", "startedAt": start.Format(time.RFC3339Nano), "finishedAt": start.Add(50 * time.Millisecond).Format(time.RFC3339Nano)}
 	}
-	raw, _ := json.Marshal(map[string]any{"healthy": true, "lastOkAt": at.Format(time.RFC3339), "lastSweepAt": at.Format(time.RFC3339Nano), "sweepInProgress": false, "steps": steps, "payouts": map[string]int{"paid": 6}})
+	raw, _ := json.Marshal(map[string]any{"healthy": true, "lastOkAt": at.Format(time.RFC3339), "lastSweepAt": at.Format(time.RFC3339Nano), "sweepInProgress": false, "steps": steps, "payouts": map[string]int{"paid": 6}, "unreceivedDeposits": 0})
 	return string(raw)
 }
 
@@ -28,6 +28,14 @@ func TestBridgeCompleteSweepGrading(t *testing.T) {
 		detail string
 	}{
 		{"complete", func(object) {}, OK, "6 paid"},
+		{"measured empty counts", func(v object) { v["payouts"] = object{} }, OK, "0 paid · 0 deposits waiting"},
+		{"null payout counts", func(v object) { v["payouts"] = nil }, Degraded, "payout counts are unavailable"},
+		{"absent deposit count", func(v object) { delete(v, "unreceivedDeposits") }, Degraded, "deposit queue count is unavailable"},
+		{"null deposit count", func(v object) { v["unreceivedDeposits"] = nil }, Degraded, "deposit queue count is unavailable"},
+		{"both counts unavailable", func(v object) {
+			delete(v, "unreceivedDeposits")
+			delete(v, "payouts")
+		}, Degraded, "deposit and payout counts are unavailable"},
 		{"legacy aggregate alone", func(v object) { delete(v, "steps") }, Degraded, "complete critical step report unavailable"},
 		{"missing activity field", func(v object) { delete(v, "sweepInProgress") }, Degraded, "complete sweep activity report unavailable"},
 		{"in progress with false aggregate", func(v object) { v["sweepInProgress"], v["healthy"] = true, false }, Degraded, "in progress"},

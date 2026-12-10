@@ -135,6 +135,10 @@ existing ten-minute last-success limit and one-minute future-clock allowance
 remain in force. Missing, extra, failed, canceled or incomplete step evidence
 cannot produce operational status, even when healthy is true.
 
+The deposit queue count and payout counts must also be available. A null or
+absent count produces a degraded observation even after a complete sweep.
+A measured empty queue can be displayed as zero.
+
 Upgrade this prober together with the Bridge complete-sweep producer. Legacy
 aggregate-only reports are degraded until the producer supplies the contract;
 no historical success is fabricated. These read-only HTTP observations do not
@@ -148,8 +152,9 @@ The Linux `bridge-process` CI job pins the companion Bridge source and its Core
 gitlink, builds both production commands with race instrumentation, and launches
 the actual `zvm-bridge bridge` and `zvm-status -once` entrypoints as separate
 processes. A private SQLite file and loopback-only NoM/EVM read fixtures exercise
-complete success, a failed critical step followed by a later no-op, an in-progress
-sweep with a retained previous success, complete recovery, and a stopped producer.
+complete success, a missing deposit count after a successful sweep, a failed
+critical step followed by a later no-op, an in-progress sweep with retained
+previous success, complete recovery, and a stopped producer.
 Unexpected RPC methods fail the test; no transaction publication is permitted.
 Missing executable inputs fail the dedicated tagged lane instead of skipping it.
 Every child has a deadline, capped output and an explicit join.
