@@ -34,6 +34,17 @@ Alerts need an SMTP relay: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`,
 The prober runs on the machine it watches, so it cannot report that machine
 being off: the page just stops gaining bars.
 
+## Container data
+
+The container runs as UID and GID `10001` and keeps its SQLite history in
+`/data`. A fresh Docker volume uses the permissions in the image. A bind
+mount needs a directory writable by UID and GID `10001`.
+
+For an upgrade from a root-owned volume, stop the old Status service and
+back up its volume. Stage the database and any SQLite sidecar files in a new
+volume writable by UID and GID `10001`, then point the new service at that
+volume. Keep the original until the new service shows the retained history.
+
 ## Deploy the page
 
 Every push to `main` publishes `web/` to GitHub Pages (Settings, Pages, Source:

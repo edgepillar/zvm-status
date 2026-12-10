@@ -45,3 +45,15 @@ jobs:
       - run: cp ../.env.example ../.env
       - run: npm run typecheck
       - run: npm run build
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Build the Status runtime image
+        run: timeout 720s docker build --progress=plain --tag zvm-status:ci .
+      - name: Verify the default user and SQLite volume recovery
+        run: python3 -B scripts/test-container-runtime.py zvm-status:ci
