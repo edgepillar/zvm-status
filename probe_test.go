@@ -112,9 +112,9 @@ func TestBridgeGrading(t *testing.T) {
 	}{
 		{"healthy", 200, completeBridgeReport(time.Now().UTC()), OK, "6 paid"},
 		{"last sweep failed", 200, `{"healthy":false,"lastOkAt":"` + recent + `","lastError":"receive: plasma"}`, Degraded, "receive: plasma"},
-		{"payout failure before no-op", 200, `{"healthy":true,"lastOkAt":"` + recent + `","steps":{"pay_withdrawals":{"state":"failed","error":"fixture payout refused"},"fund_plasma":{"state":"succeeded"}}}`, Degraded, "pay_withdrawals failed: fixture payout refused"},
-		{"canceled step", 200, `{"healthy":true,"lastOkAt":"` + recent + `","steps":{"confirm_payouts":{"state":"canceled","error":"context canceled"}}}`, Degraded, "confirm_payouts canceled"},
-		{"missing success time", 200, `{"healthy":true}`, Down, "no successful sweep time"},
+		{"payout failure before no-op", 200, `{"healthy":true,"sweepInProgress":false,"lastOkAt":"` + recent + `","steps":{"pay_withdrawals":{"state":"failed","error":"fixture payout refused"},"fund_plasma":{"state":"succeeded"}}}`, Degraded, "pay_withdrawals failed: fixture payout refused"},
+		{"canceled step", 200, `{"healthy":true,"sweepInProgress":false,"lastOkAt":"` + recent + `","steps":{"confirm_payouts":{"state":"canceled","error":"context canceled"}}}`, Degraded, "confirm_payouts canceled"},
+		{"missing success time", 200, `{"healthy":true,"sweepInProgress":false}`, Down, "no successful sweep time"},
 		{"invalid success time", 200, `{"healthy":true,"lastOkAt":"invalid"}`, Down, "invalid last successful sweep time"},
 		{"future success time", 200, `{"healthy":true,"lastOkAt":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`, Down, "sweep time is in the future"},
 		{"loop stopped", 200, `{"healthy":true,"lastOkAt":"` + stale + `","lastError":"sign: no quorum"}`, Down, "no successful sweep for 25m0s: sign: no quorum"},
