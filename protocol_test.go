@@ -23,6 +23,9 @@ func TestNodeAPIRefusesProtocolHoldsAndAmbiguousObservations(t *testing.T) {
 		{"case alias", `,"Protocol":{"enforced":true,"blocked":false}`, true},
 		{"nested alias", `,"protocol":{"enforced":true,"blocked":false,"Blocked":true}`, true},
 		{"duplicate", `,"protocol":{"enforced":true,"blocked":true,"blocked":false}`, true},
+		{"policy digest", `,"protocol":{"enforced":true,"blocked":false,"policySha256":"` + strings.Repeat("1", 64) + `"}`, false},
+		{"malformed policy digest", `,"protocol":{"enforced":true,"blocked":false,"policySha256":"private-diagnostic"}`, true},
+		{"aliased policy digest", `,"protocol":{"enforced":true,"blocked":false,"PolicySha256":"` + strings.Repeat("1", 64) + `"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := serve(t, 200, func() string { return `{"l2":{"chainId":7340470}` + tc.fields + `}` })

@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      EXPECTED_NODE: "83d2b8a191c80ebd8d1aada333cf62d8bb325e28"
+      EXPECTED_NODE: "540d9818f2867543969e63a233c3347fbca36aa1"
       EXPECTED_NODE_CORE: "9625a0f208fa835c30a21a125b13988768d4eb6e"
       GOWORK: "off"
       GOFLAGS: -mod=readonly
@@ -46,22 +46,28 @@ jobs:
         working-directory: .ci/epoch-node
         env:
           ZVM_TEST_STATUS_AGREEMENT_EXPORT: ${{ runner.temp }}/node-agreement-wire.json
+          ZVM_TEST_STATUS_PROTOCOL_EXPORT: ${{ runner.temp }}/node-protocol-wire.json
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_NODE"
           test "$(git rev-parse HEAD:zvm-core)" = "$EXPECTED_NODE_CORE"
           test "$(git -C zvm-core rev-parse HEAD)" = "$EXPECTED_NODE_CORE"
-          go test -json -count=1 -timeout=2m -run '^TestReleaseConfigurationUsesTheExactVerifiedStartupBytes$' ./nodecmd
+          go test -json -count=1 -timeout=2m -run '^(TestReleaseConfigurationUsesTheExactVerifiedStartupBytes|TestStatusAgreementExportsEnforcedProtocolPolicy)$' ./nodecmd
           test -s "$ZVM_TEST_STATUS_AGREEMENT_EXPORT"
-          sha256sum "$ZVM_TEST_STATUS_AGREEMENT_EXPORT"
+          test -s "$ZVM_TEST_STATUS_PROTOCOL_EXPORT"
+          sha256sum "$ZVM_TEST_STATUS_AGREEMENT_EXPORT" "$ZVM_TEST_STATUS_PROTOCOL_EXPORT"
       - name: Require Status agreement with the pinned Node responses
         env:
           ZVM_TEST_STATUS_AGREEMENT_IMPORT: ${{ runner.temp }}/node-agreement-wire.json
+          ZVM_TEST_STATUS_PROTOCOL_IMPORT: ${{ runner.temp }}/node-protocol-wire.json
         run: |
           set -o pipefail
-          go test -race -json -count=1 -timeout=3m -run '^TestAgreementConsumesPinnedNodeWire$' . | tee "$RUNNER_TEMP/status-node-agreement.jsonl"
+          go test -race -json -count=1 -timeout=3m -run '^TestAgreementConsumesPinnedNode(Wire|ProtocolPolicy)$' . | tee "$RUNNER_TEMP/status-node-agreement.jsonl"
           jq -es '
-            [.[] | select(.Package == "github.com/Zenoglyphs-VM/zvm-status" and .Test == "TestAgreementConsumesPinnedNodeWire" and .Action == "pass")]
-            | length == 1
+            def passed($name):
+              any(.[]; .Package == "github.com/Zenoglyphs-VM/zvm-status" and .Test == $name and .Action == "pass");
+            passed("TestAgreementConsumesPinnedNodeWire") and
+            passed("TestAgreementConsumesPinnedNodeProtocolPolicy") and
+            passed("TestAgreementConsumesPinnedNodeProtocolPolicy/policy_changes_during_the_recheck")
           ' "$RUNNER_TEMP/status-node-agreement.jsonl"
 
   go:

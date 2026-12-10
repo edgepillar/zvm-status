@@ -356,7 +356,8 @@ func (a *agreementProbe) identity(ctx context.Context, node agreementNode) (stri
 	if a.request(ctx, node, "/api/info", nil, &fields) != nil || agreementJSON(fields["l2"], &l2, false) != nil || string(l2.ChainID) != e.ChainID || l2.GenesisHash != e.GenesisHash {
 		return "", errors.New("node identity disagrees with independent pins")
 	}
-	if err := nodeProtocolObservation(fields); err != nil {
+	protocol, err := readProtocolObservation(fields)
+	if err != nil {
 		return "", err
 	}
 	var assertion struct {
@@ -396,9 +397,10 @@ func (a *agreementProbe) identity(ctx context.Context, node agreementNode) (stri
 	body := message[len(domain):]
 	digest := sha256.Sum256(body)
 	var manifest struct {
-		Schema    int             `json:"schema"`
-		Epoch     json.RawMessage `json:"epoch"`
-		Contracts json.RawMessage `json:"contracts"`
+		Schema    int                          `json:"schema"`
+		Epoch     json.RawMessage              `json:"epoch"`
+		Contracts json.RawMessage              `json:"contracts"`
+		Files     []map[string]json.RawMessage `json:"files"`
 	}
 	if hex.EncodeToString(digest[:]) != assertion.ManifestSHA256 || agreementJSON(body, &manifest, false) != nil || manifest.Schema != 1 {
 		return "", errors.New("release message does not match the pinned manifest")
@@ -419,6 +421,13 @@ func (a *agreementProbe) identity(ctx context.Context, node agreementNode) (stri
 	epochDigest := sha256.Sum256(append([]byte("ZVM chain epoch v1\n"), epochBody...))
 	if err != nil || hex.EncodeToString(epochDigest[:]) != e.EpochSHA256 {
 		return "", errors.New("release epoch fingerprint disagrees with pinned message")
+	}
+	policySHA256, err := agreementProtocolPolicy(manifest.Files)
+	if err != nil {
+		return "", err
+	}
+	if policySHA256 != "" && (!protocol.enforced || protocol.policySHA256 != policySHA256) {
+		return "", errors.New("node protocol enforcement disagrees with the pinned release policy")
 	}
 	if a.config.Schema == agreementLoadedRollupSchema {
 		if !agreementChainID(epoch.L1ChainID) {

@@ -60,6 +60,7 @@ type agreementFixture struct {
 	server        *httptest.Server
 	expected      agreementExpected
 	info          json.RawMessage
+	nextInfo      json.RawMessage
 	assertion     json.RawMessage
 	nextAssertion json.RawMessage
 	loadedEpoch   json.RawMessage
@@ -70,6 +71,7 @@ type agreementFixture struct {
 	tags          map[string]int
 	releases      int
 	epochs        int
+	infos         int
 	finals        int
 }
 
@@ -102,6 +104,11 @@ func agreementServer(t *testing.T, e agreementExpected, assertion json.RawMessag
 			return
 		}
 		if r.URL.Path == "/api/info" {
+			f.infos++
+			if len(f.nextInfo) != 0 && f.infos > 1 {
+				w.Write(f.nextInfo)
+				return
+			}
 			if len(f.info) != 0 {
 				w.Write(f.info)
 				return

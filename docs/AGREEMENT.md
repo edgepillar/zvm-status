@@ -131,6 +131,13 @@ copied into incident details. Missing protocol state remains compatible with
 legacy replies and does not establish activation enforcement or code capability.
 Protocol failures preserve the previous durable and in-memory agreement anchor.
 
+When the independently accepted manifest contains a protocol activation policy,
+agreement requires the node to report active enforcement and the same policy
+SHA-256 in both identity reads. A node that changes its policy observation
+during the check preserves the previous checkpoint and reports down. Releases
+with a legacy manifest inventory retain the explicit-hold checks described
+above.
+
 ## Bounds and acceptance limits
 
 Configuration is limited to 64 KiB and uses exact field names. Observations have
@@ -170,11 +177,10 @@ are tested separately from real power-loss recovery. These tests do not run a
 chain, contact real nodes or send an email. Authored CI is distinct from hosted
 execution and deployment.
 
-The `node-agreement` CI job checks out an exact Node and Core pair. Node's
-release startup test exports the actual response bytes for `/api/info`,
-`/api/release` and `/api/epoch` from a public synthetic release fixture. The
-loaded configuration pin comes from the verified startup configuration before
-the responses are consumed. The Status test serves those bytes over loopback
-with synthetic block headers. It verifies common-height agreement, durable
-checkpoint advancement and refusal when the independently supplied
-configuration pin differs.
+The `node-agreement` CI job checks out an exact Node and Core pair. Node
+exports actual `/api/info`, `/api/release` and `/api/epoch` response bytes for
+synthetic releases with and without a pinned activation policy. Status
+serves those bytes over loopback with synthetic block headers. The checks
+cover checkpoint advancement, disagreement with the supplied configuration
+pin, and refusal when a release-pinned activation policy is unavailable,
+disabled or different during the second observation.
